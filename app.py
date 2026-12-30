@@ -7,13 +7,46 @@ import streamlit as st
 from supabase import create_client, Client
 
 # ==========================================
-# CONFIGURAÇÃO DA PÁGINA E CONEXÃO
+# CONFIGURAÇÃO DA PÁGINA E ESTILO VISUAL
 # ==========================================
 st.set_page_config(
     page_title="Gestão de Fretes - Pagno & Videlog",
     page_icon="🚛",
     layout="wide"
 )
+
+st.markdown("""
+<style>
+    .frete-card {
+        background-color: #1e222b;
+        border: 1px solid #2e3440;
+        border-radius: 12px;
+        padding: 16px 20px;
+        margin-bottom: 14px;
+    }
+    .badge {
+        display: inline-block;
+        padding: 3px 10px;
+        border-radius: 20px;
+        font-size: 12px;
+        font-weight: 600;
+        margin-right: 6px;
+    }
+    .badge-ok { background-color: #14532d; color: #86efac; }
+    .badge-warn { background-color: #713f12; color: #fde047; }
+    .badge-info { background-color: #1e3a8a; color: #93c5fd; }
+    .badge-neutral { background-color: #334155; color: #e2e8f0; }
+    .card-title { font-size: 16px; font-weight: 700; color: #f8fafc; margin-bottom: 4px; }
+    .card-sub { font-size: 13px; color: #94a3b8; margin-bottom: 10px; }
+    .bloco-fin {
+        background-color: #14171f;
+        border: 1px solid #2a2f3d;
+        border-radius: 8px;
+        padding: 10px 12px;
+        margin-bottom: 8px;
+    }
+</style>
+""", unsafe_allow_html=True)
 
 @st.cache_resource
 def init_supabase() -> Client:
@@ -28,6 +61,25 @@ def hash_senha(senha: str) -> str:
 
 def fmt_moeda(valor: float) -> str:
     return f"R$ {valor:,.2f}".replace(",", "X").replace(".", ",").replace("X", ".")
+
+def fmt_data_br(val) -> str:
+    if pd.isna(val) or not val:
+        return "-"
+    if isinstance(val, str):
+        try:
+            return datetime.strptime(val[:10], "%Y-%m-%d").strftime("%d/%m/%Y")
+        except ValueError:
+            return val
+    return val.strftime("%d/%m/%Y")
+
+def calcular_status(vlr_adto: float, dt_adto, dt_saldo, status_atual: str) -> str:
+    if status_atual == "CONFERIDO":
+        return "CONFERIDO"
+    if dt_saldo:
+        return "QUITADO"
+    if dt_adto and vlr_adto > 0:
+        return "ADTO_PAGO"
+    return "PENDENTE"
 
 # ==========================================
 # AUTENTICAÇÃO
@@ -82,6 +134,9 @@ def carregar_fretes() -> pd.DataFrame:
     df["data_frete"] = pd.to_datetime(df["data_frete"]).dt.date
     for col in ["vlr_frete", "icms", "icms_antecipado", "agenciamento", "vlr_adto", "vlr_saldo"]:
         df[col] = pd.to_numeric(df[col], errors="coerce").fillna(0.0)
+    for col in ["data_pgto_adto", "data_pgto_saldo", "data_recebimento", "pago_adto_por", "pago_saldo_por", "recebido_por"]:
+        if col not in df.columns:
+            df[col] = None
     return df
 
 def gerar_excel(df: pd.DataFrame) -> bytes:
@@ -103,6 +158,9 @@ def parse_date_str(val):
         return val.strftime("%Y-%m-%d")
     return None
 
+def atualizar_frete(frete_id: int, dados: dict):
+    supabase.table("fretes").update(dados).eq("id", int(frete_id)).execute()
+
 # ==========================================
 # BARRA LATERAL (MENU E PERFIL)
 # ==========================================
@@ -118,7 +176,7 @@ with st.sidebar:
     if perfil in ("admin", "operacional"):
         opcoes_menu.append("➕ Lançar Frete")
     if perfil in ("admin", "financeiro"):
-        opcoes_menu.append("💰 Baixas Financeiras")
+        opcoes_menu.append("💰 Baixas e Recebimentos")
     if perfil in ("admin", "conferencia"):
         opcoes_menu.append("✅ Conferência")
     if perfil == "admin":
@@ -130,21 +188,20 @@ with st.sidebar:
 # 1. PAINEL E RELATÓRIOS
 # ==========================================
 if pagina == "📊 Painel e Relatórios":
-    st.title("📊 Painel de Fretes e Relatórios")
+    st.title("📊 Painel Financeiro de Fretes")
     df = carregar_fretes()
 
     if df.empty:
         st.info("Nenhum frete cadastrado ainda. Use 'Lançar Frete' ou 'Importar Planilha'.")
         st.stop()
 
-    # Filtros
     with st.expander("🔍 Filtros", expanded=True):
         c1, c2, c3, c4, c5 = st.columns(5)
         f_transp = c1.multiselect("Transportadora", sorted(df["transportadora"].dropna().unique()))
         f_filial = c2.multiselect("Filial", sorted(df["filial"].dropna().unique()))
-        f_status = c3.multiselect("Status", ["PENDENTE", "ADTO_PAGO", "QUITADO", "CONFERIDO"])
-        f_cliente = c4.multiselect("Cliente", sorted(df["cliente"].dropna().unique()))
-        f_motorista = c5.text_input("Buscar Motorista / Placa / CTRC")
+        f_status = c3.multiselect("Status Motorista", ["PENDENTE", "ADTO_PAGO", "QUITADO", "CONFERIDO"])
+        f_receb = c4.selectbox("Recebimento Cliente", ["Todos", "Recebidos", "A Receber"])
+        f_busca = c5.text_input("Motorista / Placa / CTRC / Cliente")
 
         d1, d2 = st.columns(2)
         dt_ini = d1.date_input("Data Inicial", value=df["data_frete"].min())
@@ -157,37 +214,64 @@ if pagina == "📊 Painel e Relatórios":
         df_f = df_f[df_f["filial"].isin(f_filial)]
     if f_status:
         df_f = df_f[df_f["status"].isin(f_status)]
-    if f_cliente:
-        df_f = df_f[df_f["cliente"].isin(f_cliente)]
-    if f_motorista:
-        termo = f_motorista.strip().upper()
+    if f_receb == "Recebidos":
+        df_f = df_f[df_f["data_recebimento"].notna()]
+    elif f_receb == "A Receber":
+        df_f = df_f[df_f["data_recebimento"].isna()]
+    if f_busca:
+        termo = f_busca.strip().upper()
         df_f = df_f[
             df_f["motorista"].str.upper().str.contains(termo, na=False)
             | df_f["placa"].str.upper().str.contains(termo, na=False)
             | df_f["ctrc"].astype(str).str.upper().str.contains(termo, na=False)
+            | df_f["cliente"].str.upper().str.contains(termo, na=False)
         ]
 
-    # Cards de KPIs
-    k1, k2, k3, k4, k5 = st.columns(5)
+    total_recebido = df_f[df_f["data_recebimento"].notna()]["vlr_frete"].sum()
+    total_a_receber = df_f[df_f["data_recebimento"].isna()]["vlr_frete"].sum()
+
+    k1, k2, k3, k4, k5, k6 = st.columns(6)
     k1.metric("Qtd. Fretes", len(df_f))
     k2.metric("Frete Bruto", fmt_moeda(df_f["vlr_frete"].sum()))
-    k3.metric("ICMS Total", fmt_moeda(df_f["icms"].sum()))
-    k4.metric("Adiantamentos", fmt_moeda(df_f["vlr_adto"].sum()))
-    k5.metric("Saldo Total", fmt_moeda(df_f["vlr_saldo"].sum()))
+    k3.metric("🟢 Recebido", fmt_moeda(total_recebido))
+    k4.metric("🟡 A Receber", fmt_moeda(total_a_receber))
+    k5.metric("Adiantamentos", fmt_moeda(df_f["vlr_adto"].sum()))
+    k6.metric("Saldo Motorista", fmt_moeda(df_f["vlr_saldo"].sum()))
 
     st.divider()
 
-    colunas_visiveis = [
-        "id", "transportadora", "filial", "data_frete", "cliente",
-        "coleta", "entrega", "motorista", "placa", "ctrc",
-        "vlr_frete", "icms", "agenciamento", "vlr_adto", "vlr_saldo",
-        "status", "data_pgto_adto", "data_pgto_saldo", "conferido_por"
+    df_view = df_f.copy()
+    df_view["Recebimento"] = df_view["data_recebimento"].apply(
+        lambda x: f"🟢 {fmt_data_br(x)}" if pd.notna(x) and x else "🟡 A Receber"
+    )
+    df_view["Adto"] = df_view.apply(
+        lambda r: "➖ Sem Adto" if r["vlr_adto"] == 0 else (f"🟢 {fmt_data_br(r['data_pgto_adto'])}" if pd.notna(r["data_pgto_adto"]) and r["data_pgto_adto"] else "🟡 Pendente"),
+        axis=1
+    )
+    df_view["Saldo"] = df_view["data_pgto_saldo"].apply(
+        lambda x: f"🟢 {fmt_data_br(x)}" if pd.notna(x) and x else "🟡 Pendente"
+    )
+
+    colunas_tabela = [
+        "data_frete", "transportadora", "filial", "cliente", "ctrc", "motorista",
+        "vlr_frete", "vlr_adto", "vlr_saldo", "Adto", "Saldo", "Recebimento", "status"
     ]
-    st.dataframe(df_f[colunas_visiveis], use_container_width=True, hide_index=True)
+    st.dataframe(
+        df_view[colunas_tabela],
+        use_container_width=True,
+        hide_index=True,
+        column_config={
+            "data_frete": st.column_config.DateColumn("Data", format="DD/MM/YYYY"),
+            "vlr_frete": st.column_config.NumberColumn("Vlr. Frete", format="R$ %.2f"),
+            "vlr_adto": st.column_config.NumberColumn("Vlr. Adto", format="R$ %.2f"),
+            "vlr_saldo": st.column_config.NumberColumn("Vlr. Saldo", format="R$ %.2f"),
+            "status": "Status Geral"
+        }
+    )
 
     st.download_button(
         label="⬇️ Exportar Relatório Filtrado (Excel)",
-        data=gerar_excel(df_f[colunas_visiveis]),
+        data=gerar_excel(df_f),
         file_name=f"relatorio_fretes_{date.today().strftime('%Y%m%d')}.xlsx",
         mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
         type="primary"
@@ -259,56 +343,136 @@ elif pagina == "➕ Lançar Frete":
                 st.success(f"Frete CTRC {ctrc} lançado com sucesso!")
 
 # ==========================================
-# 3. BAIXAS FINANCEIRAS (FINANCEIRO / ADMIN)
+# 3. BAIXAS E RECEBIMENTOS (VISUAL EM CARDS)
 # ==========================================
-elif pagina == "💰 Baixas Financeiras":
-    st.title("💰 Baixas de Adiantamento e Saldo")
-    df = carregar_fretes()
-    pendentes = df[df["status"].isin(["PENDENTE", "ADTO_PAGO"])] if not df.empty else pd.DataFrame()
+elif pagina == "💰 Baixas e Recebimentos":
+    st.title("💰 Central de Baixas e Recebimentos")
+    st.caption("Dê baixa ou estorne pagamentos de Adiantamento, Saldo e Valores a Receber em 1 clique.")
 
-    if pendentes.empty:
-        st.success("Nenhum frete pendente de pagamento no momento.")
+    df = carregar_fretes()
+    if df.empty:
+        st.info("Nenhum frete cadastrado.")
         st.stop()
 
-    st.dataframe(
-        pendentes[["id", "data_frete", "filial", "ctrc", "motorista", "vlr_adto", "vlr_saldo", "status"]],
-        use_container_width=True,
-        hide_index=True
+    # Barra de controle superior
+    f1, f2, f3, f4 = st.columns([1.2, 1.2, 1.6, 1.2])
+    filtro_visao = f1.selectbox(
+        "Mostrar:",
+        ["Com Pendências (Pagar ou Receber)", "Todos os Fretes", "Só Adto Pendente", "Só Saldo Pendente", "Só A Receber"]
     )
+    f_filial_b = f2.multiselect("Filial", sorted(df["filial"].dropna().unique()))
+    busca_b = f3.text_input("Buscar CTRC, Motorista ou Cliente", placeholder="Ex: 1482 ou DOUGLAS")
+    data_padrao = f4.date_input("📅 Data para novas baixas", value=date.today())
 
-    st.subheader("Registrar Baixa")
-    opcoes = {
-        f"ID {r['id']} | CTRC {r['ctrc']} | {r['motorista']} | Status: {r['status']}": r["id"]
-        for _, r in pendentes.iterrows()
-    }
-    escolhido = st.selectbox("Selecione o Frete", list(opcoes.keys()))
-    frete_id = opcoes[escolhido]
-    linha = pendentes[pendentes["id"] == frete_id].iloc[0]
+    df_b = df.copy()
+    if f_filial_b:
+        df_b = df_b[df_b["filial"].isin(f_filial_b)]
+    if busca_b:
+        t = busca_b.strip().upper()
+        df_b = df_b[
+            df_b["motorista"].str.upper().str.contains(t, na=False)
+            | df_b["ctrc"].astype(str).str.upper().str.contains(t, na=False)
+            | df_b["cliente"].str.upper().str.contains(t, na=False)
+        ]
 
-    c1, c2 = st.columns(2)
-    with c1:
-        st.info(f"**Adiantamento:** {fmt_moeda(linha['vlr_adto'])} | **Saldo:** {fmt_moeda(linha['vlr_saldo'])}")
-    with c2:
-        data_baixa = st.date_input("Data do Pagamento", value=date.today())
+    if filtro_visao == "Com Pendências (Pagar ou Receber)":
+        df_b = df_b[
+            (df_b["data_pgto_saldo"].isna())
+            | ((df_b["vlr_adto"] > 0) & (df_b["data_pgto_adto"].isna()))
+            | (df_b["data_recebimento"].isna())
+        ]
+    elif filtro_visao == "Só Adto Pendente":
+        df_b = df_b[(df_b["vlr_adto"] > 0) & (df_b["data_pgto_adto"].isna())]
+    elif filtro_visao == "Só Saldo Pendente":
+        df_b = df_b[df_b["data_pgto_saldo"].isna()]
+    elif filtro_visao == "Só A Receber":
+        df_b = df_b[df_b["data_recebimento"].isna()]
 
-    b1, b2 = st.columns(2)
-    if b1.button("💸 Marcar Adiantamento Pago", use_container_width=True):
-        supabase.table("fretes").update({
-            "status": "ADTO_PAGO",
-            "data_pgto_adto": data_baixa.strftime("%Y-%m-%d"),
-            "pago_adto_por": user["nome"]
-        }).eq("id", int(frete_id)).execute()
-        st.success("Adiantamento baixado!")
-        st.rerun()
+    st.caption(f"Exibindo **{min(len(df_b), 30)}** de **{len(df_b)}** fretes encontrados (use a busca ou filtros para localizar rapidamente).")
 
-    if b2.button("🏦 Marcar Saldo Pago (Quitar)", type="primary", use_container_width=True):
-        supabase.table("fretes").update({
-            "status": "QUITADO",
-            "data_pgto_saldo": data_baixa.strftime("%Y-%m-%d"),
-            "pago_saldo_por": user["nome"]
-        }).eq("id", int(frete_id)).execute()
-        st.success("Frete quitado e enviado para conferência!")
-        st.rerun()
+    for _, r in df_b.head(30).iterrows():
+        fid = int(r["id"])
+        travado = r["status"] == "CONFERIDO" and perfil != "admin"
+
+        badge_status = (
+            '<span class="badge badge-info">🔵 CONFERIDO</span>' if r["status"] == "CONFERIDO"
+            else '<span class="badge badge-ok">🟢 QUITADO</span>' if r["status"] == "QUITADO"
+            else '<span class="badge badge-warn">🟡 ADTO PAGO</span>' if r["status"] == "ADTO_PAGO"
+            else '<span class="badge badge-warn">🟠 PENDENTE</span>'
+        )
+        badge_rec = (
+            '<span class="badge badge-ok">💵 RECEBIDO</span>'
+            if pd.notna(r["data_recebimento"]) and r["data_recebimento"]
+            else '<span class="badge badge-neutral">⏳ A RECEBER</span>'
+        )
+
+        with st.container(border=True):
+            st.markdown(
+                f"""
+                <div class="card-title">
+                    CTRC {r['ctrc'] or '-'} &nbsp;|&nbsp; {r['transportadora']} - {r['filial']} &nbsp;|&nbsp; {r['cliente']}
+                    &nbsp;&nbsp;{badge_status}{badge_rec}
+                </div>
+                <div class="card-sub">
+                    📅 {fmt_data_br(r['data_frete'])} &nbsp;•&nbsp; 📍 {r['coleta'] or '-'} ➔ {r['entrega'] or '-'}
+                    &nbsp;•&nbsp; 🚛 {r['motorista']} ({r['placa'] or '-'})
+                </div>
+                """,
+                unsafe_allow_html=True
+            )
+
+            col_adto, col_saldo, col_receb = st.columns(3)
+
+            # --- BLOCO 1: ADIANTAMENTO ---
+            with col_adto:
+                st.markdown(f"**💸 Adiantamento:** {fmt_moeda(r['vlr_adto'])}")
+                if r["vlr_adto"] == 0:
+                    st.caption("Sem adiantamento neste frete.")
+                elif pd.notna(r["data_pgto_adto"]) and r["data_pgto_adto"]:
+                    st.caption(f"✅ Pago em {fmt_data_br(r['data_pgto_adto'])} ({r['pago_adto_por'] or 'Importado'})")
+                    if st.button("↩️ Retirar Baixa Adto", key=f"undo_adto_{fid}", disabled=travado, use_container_width=True):
+                        novo_st = calcular_status(r["vlr_adto"], None, r["data_pgto_saldo"], r["status"])
+                        atualizar_frete(fid, {"data_pgto_adto": None, "pago_adto_por": None, "status": novo_st})
+                        st.rerun()
+                else:
+                    st.caption("🟡 Aguardando pagamento")
+                    if st.button("✔️ Dar Baixa Adto", key=f"pay_adto_{fid}", type="primary", disabled=travado, use_container_width=True):
+                        dt_str = data_padrao.strftime("%Y-%m-%d")
+                        novo_st = calcular_status(r["vlr_adto"], dt_str, r["data_pgto_saldo"], r["status"])
+                        atualizar_frete(fid, {"data_pgto_adto": dt_str, "pago_adto_por": user["nome"], "status": novo_st})
+                        st.rerun()
+
+            # --- BLOCO 2: SALDO MOTORISTA ---
+            with col_saldo:
+                st.markdown(f"**🏦 Saldo Motorista:** {fmt_moeda(r['vlr_saldo'])}")
+                if pd.notna(r["data_pgto_saldo"]) and r["data_pgto_saldo"]:
+                    st.caption(f"✅ Pago em {fmt_data_br(r['data_pgto_saldo'])} ({r['pago_saldo_por'] or 'Importado'})")
+                    if st.button("↩️ Retirar Baixa Saldo", key=f"undo_saldo_{fid}", disabled=travado, use_container_width=True):
+                        novo_st = calcular_status(r["vlr_adto"], r["data_pgto_adto"], None, r["status"])
+                        atualizar_frete(fid, {"data_pgto_saldo": None, "pago_saldo_por": None, "status": novo_st})
+                        st.rerun()
+                else:
+                    st.caption("🟡 Aguardando quitação")
+                    if st.button("✔️ Dar Baixa Saldo", key=f"pay_saldo_{fid}", type="primary", disabled=travado, use_container_width=True):
+                        dt_str = data_padrao.strftime("%Y-%m-%d")
+                        novo_st = calcular_status(r["vlr_adto"], r["data_pgto_adto"], dt_str, r["status"])
+                        atualizar_frete(fid, {"data_pgto_saldo": dt_str, "pago_saldo_por": user["nome"], "status": novo_st})
+                        st.rerun()
+
+            # --- BLOCO 3: VALOR A RECEBER (CLIENTE) ---
+            with col_receb:
+                st.markdown(f"**💵 A Receber (Cliente):** {fmt_moeda(r['vlr_frete'])}")
+                if pd.notna(r["data_recebimento"]) and r["data_recebimento"]:
+                    st.caption(f"✅ Recebido em {fmt_data_br(r['data_recebimento'])} ({r['recebido_por'] or '-'})")
+                    if st.button("↩️ Retirar Recebimento", key=f"undo_rec_{fid}", disabled=travado, use_container_width=True):
+                        atualizar_frete(fid, {"data_recebimento": None, "recebido_por": None})
+                        st.rerun()
+                else:
+                    st.caption("⏳ Aguardando cliente pagar")
+                    if st.button("✔️ Marcar Recebido", key=f"pay_rec_{fid}", type="primary", disabled=travado, use_container_width=True):
+                        dt_str = data_padrao.strftime("%Y-%m-%d")
+                        atualizar_frete(fid, {"data_recebimento": dt_str, "recebido_por": user["nome"]})
+                        st.rerun()
 
 # ==========================================
 # 4. CONFERÊNCIA (CONFERÊNCIA / ADMIN)
@@ -316,41 +480,46 @@ elif pagina == "💰 Baixas Financeiras":
 elif pagina == "✅ Conferência":
     st.title("✅ Conferência e Fechamento")
     df = carregar_fretes()
-    para_conferir = df[df["status"] == "QUITADO"] if not df.empty else pd.DataFrame()
 
-    if para_conferir.empty:
-        st.info("Nenhum frete quitado aguardando conferência.")
+    aba_conf = st.radio("Visualizar:", ["Aguardando Conferência (Quitados)", "Já Conferidos"], horizontal=True)
+    if aba_conf == "Aguardando Conferência (Quitados)":
+        lista = df[df["status"] == "QUITADO"] if not df.empty else pd.DataFrame()
+    else:
+        lista = df[df["status"] == "CONFERIDO"] if not df.empty else pd.DataFrame()
+
+    if lista.empty:
+        st.info("Nenhum frete nesta lista.")
         st.stop()
 
-    st.dataframe(
-        para_conferir[[
-            "id", "data_frete", "filial", "cliente", "ctrc", "motorista",
-            "vlr_frete", "icms", "vlr_adto", "vlr_saldo", "data_pgto_adto", "data_pgto_saldo"
-        ]],
-        use_container_width=True,
-        hide_index=True
-    )
-
-    opcoes = {
-        f"ID {r['id']} | CTRC {r['ctrc']} | {r['motorista']} | Frete: {fmt_moeda(r['vlr_frete'])}": r["id"]
-        for _, r in para_conferir.iterrows()
-    }
-    selecionados = st.multiselect("Selecione os fretes conferidos", list(opcoes.keys()))
-
-    if st.button("✅ Aprovar e Travar Selecionados", type="primary"):
-        if not selecionados:
-            st.warning("Selecione ao menos um frete.")
-        else:
-            agora = datetime.now().isoformat()
-            for item in selecionados:
-                fid = int(opcoes[item])
-                supabase.table("fretes").update({
-                    "status": "CONFERIDO",
-                    "data_conferencia": agora,
-                    "conferido_por": user["nome"]
-                }).eq("id", fid).execute()
-            st.success(f"{len(selecionados)} frete(s) conferido(s) com sucesso!")
-            st.rerun()
+    for _, r in lista.head(30).iterrows():
+        fid = int(r["id"])
+        with st.container(border=True):
+            c1, c2 = st.columns([3, 1])
+            with c1:
+                st.markdown(f"**CTRC {r['ctrc'] or '-'} | {r['transportadora']} - {r['filial']} | {r['cliente']}**")
+                st.caption(
+                    f"📅 {fmt_data_br(r['data_frete'])} • 🚛 {r['motorista']} • "
+                    f"Frete: {fmt_moeda(r['vlr_frete'])} | ICMS: {fmt_moeda(r['icms'])} | "
+                    f"Adto: {fmt_moeda(r['vlr_adto'])} | Saldo: {fmt_moeda(r['vlr_saldo'])}"
+                )
+            with c2:
+                if r["status"] == "QUITADO":
+                    if st.button("✅ Aprovar e Travar", key=f"conf_{fid}", type="primary", use_container_width=True):
+                        atualizar_frete(fid, {
+                            "status": "CONFERIDO",
+                            "data_conferencia": datetime.now().isoformat(),
+                            "conferido_por": user["nome"]
+                        })
+                        st.rerun()
+                else:
+                    st.caption(f"Conferido por: {r['conferido_por'] or '-'}")
+                    if st.button("🔓 Reabrir", key=f"reabrir_{fid}", use_container_width=True):
+                        atualizar_frete(fid, {
+                            "status": "QUITADO",
+                            "data_conferencia": None,
+                            "conferido_por": None
+                        })
+                        st.rerun()
 
 # ==========================================
 # 5. IMPORTADOR DE PLANILHAS .XLSM (ADMIN)
@@ -418,7 +587,6 @@ elif pagina == "📥 Importar Planilha (.xlsm)":
                 })
 
         if registros:
-            # Insere em lotes de 200 linhas
             for i in range(0, len(registros), 200):
                 supabase.table("fretes").insert(registros[i:i+200]).execute()
             st.success(f"{len(registros)} fretes importados com sucesso!")
