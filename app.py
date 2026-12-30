@@ -17,13 +17,6 @@ st.set_page_config(
 
 st.markdown("""
 <style>
-    .frete-card {
-        background-color: #1e222b;
-        border: 1px solid #2e3440;
-        border-radius: 12px;
-        padding: 16px 20px;
-        margin-bottom: 14px;
-    }
     .badge {
         display: inline-block;
         padding: 3px 10px;
@@ -36,8 +29,8 @@ st.markdown("""
     .badge-warn { background-color: #713f12; color: #fde047; }
     .badge-info { background-color: #1e3a8a; color: #93c5fd; }
     .badge-neutral { background-color: #334155; color: #e2e8f0; }
-    .card-title { font-size: 16px; font-weight: 700; color: #f8fafc; margin-bottom: 4px; }
-    .card-sub { font-size: 13px; color: #94a3b8; margin-bottom: 10px; }
+    .card-title { font-size: 16px; font-weight: 700; margin-bottom: 4px; }
+    .card-sub { font-size: 13px; opacity: 0.75; margin-bottom: 10px; }
 </style>
 """, unsafe_allow_html=True)
 
@@ -158,13 +151,34 @@ def excluir_frete(frete_id: int):
     supabase.table("fretes").delete().eq("id", int(frete_id)).execute()
 
 def render_editar_excluir(r, prefixo: str):
-    """Renderiza formulário de edição e exclusão com confirmação em 2 cliques."""
+    """Renderiza exclusão no topo e formulário de edição logo abaixo."""
     fid = int(r["id"])
     with st.expander("⚙️ Editar ou Excluir Frete"):
         if r["status"] == "CONFERIDO":
             st.warning("🔒 Este frete já está CONFERIDO. Reabra na aba 'Conferência' antes de editar ou excluir.")
             return
 
+        # --- BOTÃO DE EXCLUIR NO TOPO ---
+        confirm_key = f"confirm_del_{prefixo}_{fid}"
+        if not st.session_state.get(confirm_key, False):
+            if st.button("🗑️ Excluir este Frete", key=f"btn_del_{prefixo}_{fid}"):
+                st.session_state[confirm_key] = True
+                st.rerun()
+        else:
+            st.error(f"Tem certeza que deseja excluir o CTRC **{r['ctrc'] or fid}** ({r['motorista']})? Esta ação não pode ser desfeita.")
+            c_sim, c_nao = st.columns(2)
+            if c_sim.button("✅ Sim, excluir definitivamente", key=f"yes_del_{prefixo}_{fid}", type="primary", use_container_width=True):
+                excluir_frete(fid)
+                st.session_state.pop(confirm_key, None)
+                st.success("Frete excluído.")
+                st.rerun()
+            if c_nao.button("❌ Cancelar", key=f"no_del_{prefixo}_{fid}", use_container_width=True):
+                st.session_state[confirm_key] = False
+                st.rerun()
+
+        st.divider()
+
+        # --- FORMULÁRIO DE EDIÇÃO ---
         transp_opcoes = ["PAGNO", "VIDELOG"]
         filial_opcoes = ["SC", "PR", "SP", "MG", "GO", "RS"]
         idx_transp = transp_opcoes.index(r["transportadora"]) if r["transportadora"] in transp_opcoes else 0
@@ -217,24 +231,6 @@ def render_editar_excluir(r, prefixo: str):
                     })
                     st.success("Frete atualizado com sucesso!")
                     st.rerun()
-
-        st.divider()
-        confirm_key = f"confirm_del_{prefixo}_{fid}"
-        if not st.session_state.get(confirm_key, False):
-            if st.button("🗑️ Excluir Frete", key=f"btn_del_{prefixo}_{fid}"):
-                st.session_state[confirm_key] = True
-                st.rerun()
-        else:
-            st.error(f"Tem certeza que deseja excluir o CTRC **{r['ctrc'] or fid}** ({r['motorista']})? Esta ação não pode ser desfeita.")
-            c_sim, c_nao = st.columns(2)
-            if c_sim.button("✅ Sim, excluir definitivamente", key=f"yes_del_{prefixo}_{fid}", type="primary", use_container_width=True):
-                excluir_frete(fid)
-                st.session_state.pop(confirm_key, None)
-                st.success("Frete excluído.")
-                st.rerun()
-            if c_nao.button("❌ Cancelar", key=f"no_del_{prefixo}_{fid}", use_container_width=True):
-                st.session_state[confirm_key] = False
-                st.rerun()
 
 # ==========================================
 # BARRA LATERAL (MENU E PERFIL)
