@@ -38,13 +38,6 @@ st.markdown("""
     .badge-neutral { background-color: #334155; color: #e2e8f0; }
     .card-title { font-size: 16px; font-weight: 700; color: #f8fafc; margin-bottom: 4px; }
     .card-sub { font-size: 13px; color: #94a3b8; margin-bottom: 10px; }
-    .bloco-fin {
-        background-color: #14171f;
-        border: 1px solid #2a2f3d;
-        border-radius: 8px;
-        padding: 10px 12px;
-        margin-bottom: 8px;
-    }
 </style>
 """, unsafe_allow_html=True)
 
@@ -160,6 +153,88 @@ def parse_date_str(val):
 
 def atualizar_frete(frete_id: int, dados: dict):
     supabase.table("fretes").update(dados).eq("id", int(frete_id)).execute()
+
+def excluir_frete(frete_id: int):
+    supabase.table("fretes").delete().eq("id", int(frete_id)).execute()
+
+def render_editar_excluir(r, prefixo: str):
+    """Renderiza formulário de edição e exclusão com confirmação em 2 cliques."""
+    fid = int(r["id"])
+    with st.expander("⚙️ Editar ou Excluir Frete"):
+        if r["status"] == "CONFERIDO":
+            st.warning("🔒 Este frete já está CONFERIDO. Reabra na aba 'Conferência' antes de editar ou excluir.")
+            return
+
+        transp_opcoes = ["PAGNO", "VIDELOG"]
+        filial_opcoes = ["SC", "PR", "SP", "MG", "GO", "RS"]
+        idx_transp = transp_opcoes.index(r["transportadora"]) if r["transportadora"] in transp_opcoes else 0
+        idx_filial = filial_opcoes.index(r["filial"]) if r["filial"] in filial_opcoes else 0
+
+        with st.form(f"form_edit_{prefixo}_{fid}"):
+            e1, e2, e3, e4 = st.columns(4)
+            ed_transp = e1.selectbox("Transportadora", transp_opcoes, index=idx_transp)
+            ed_filial = e2.selectbox("Filial", filial_opcoes, index=idx_filial)
+            ed_data = e3.date_input("Data", value=r["data_frete"])
+            ed_ctrc = e4.text_input("CTRC / CT-e", value=str(r["ctrc"] or ""))
+
+            e5, e6, e7 = st.columns(3)
+            ed_cliente = e5.text_input("Cliente", value=str(r["cliente"] or ""))
+            ed_coleta = e6.text_input("Coleta", value=str(r["coleta"] or ""))
+            ed_entrega = e7.text_input("Entrega", value=str(r["entrega"] or ""))
+
+            e8, e9 = st.columns([2, 1])
+            ed_motorista = e8.text_input("Motorista", value=str(r["motorista"] or ""))
+            ed_placa = e9.text_input("Placa", value=str(r["placa"] or ""))
+
+            v1, v2, v3, v4, v5, v6 = st.columns(6)
+            ed_frete = v1.number_input("Vlr. Frete", value=float(r["vlr_frete"]), min_value=0.0, step=10.0, format="%.2f")
+            ed_icms = v2.number_input("ICMS", value=float(r["icms"]), min_value=0.0, step=10.0, format="%.2f")
+            ed_icms_ant = v3.number_input("ICMS Antec.", value=float(r["icms_antecipado"]), min_value=0.0, step=10.0, format="%.2f")
+            ed_agenc = v4.number_input("Agenc.", value=float(r["agenciamento"]), min_value=0.0, step=10.0, format="%.2f")
+            ed_adto = v5.number_input("Adto", value=float(r["vlr_adto"]), min_value=0.0, step=10.0, format="%.2f")
+            ed_saldo = v6.number_input("Saldo", value=float(r["vlr_saldo"]), min_value=0.0, step=10.0, format="%.2f")
+
+            if st.form_submit_button("💾 Salvar Alterações", type="primary", use_container_width=True):
+                if not ed_cliente.strip() or not ed_motorista.strip():
+                    st.error("Cliente e Motorista são obrigatórios.")
+                else:
+                    atualizar_frete(fid, {
+                        "transportadora": ed_transp,
+                        "filial": ed_filial,
+                        "data_frete": ed_data.strftime("%Y-%m-%d"),
+                        "ctrc": ed_ctrc.strip(),
+                        "cliente": ed_cliente.strip().upper(),
+                        "coleta": ed_coleta.strip().upper(),
+                        "entrega": ed_entrega.strip().upper(),
+                        "motorista": ed_motorista.strip().upper(),
+                        "placa": ed_placa.strip().upper(),
+                        "vlr_frete": ed_frete,
+                        "icms": ed_icms,
+                        "icms_antecipado": ed_icms_ant,
+                        "agenciamento": ed_agenc,
+                        "vlr_adto": ed_adto,
+                        "vlr_saldo": ed_saldo,
+                    })
+                    st.success("Frete atualizado com sucesso!")
+                    st.rerun()
+
+        st.divider()
+        confirm_key = f"confirm_del_{prefixo}_{fid}"
+        if not st.session_state.get(confirm_key, False):
+            if st.button("🗑️ Excluir Frete", key=f"btn_del_{prefixo}_{fid}"):
+                st.session_state[confirm_key] = True
+                st.rerun()
+        else:
+            st.error(f"Tem certeza que deseja excluir o CTRC **{r['ctrc'] or fid}** ({r['motorista']})? Esta ação não pode ser desfeita.")
+            c_sim, c_nao = st.columns(2)
+            if c_sim.button("✅ Sim, excluir definitivamente", key=f"yes_del_{prefixo}_{fid}", type="primary", use_container_width=True):
+                excluir_frete(fid)
+                st.session_state.pop(confirm_key, None)
+                st.success("Frete excluído.")
+                st.rerun()
+            if c_nao.button("❌ Cancelar", key=f"no_del_{prefixo}_{fid}", use_container_width=True):
+                st.session_state[confirm_key] = False
+                st.rerun()
 
 # ==========================================
 # BARRA LATERAL (MENU E PERFIL)
@@ -281,66 +356,89 @@ if pagina == "📊 Painel e Relatórios":
 # 2. LANÇAR FRETE (OPERACIONAL / ADMIN)
 # ==========================================
 elif pagina == "➕ Lançar Frete":
-    st.title("➕ Novo Lançamento de Frete")
+    st.title("➕ Lançamento de Fretes")
+    aba_novo, aba_corrigir = st.tabs(["📝 Novo Frete", "✏️ Corrigir / Excluir Pendentes"])
 
-    with st.form("form_novo_frete", clear_on_submit=True):
-        c1, c2, c3, c4 = st.columns(4)
-        transportadora = c1.selectbox("Transportadora", ["PAGNO", "VIDELOG"])
-        filial = c2.selectbox("Filial", ["SC", "PR", "SP", "MG", "GO", "RS"])
-        data_frete = c3.date_input("Data do Frete", value=date.today())
-        ctrc = c4.text_input("CTRC / CT-e").strip()
+    with aba_novo:
+        with st.form("form_novo_frete", clear_on_submit=True):
+            c1, c2, c3, c4 = st.columns(4)
+            transportadora = c1.selectbox("Transportadora", ["PAGNO", "VIDELOG"])
+            filial = c2.selectbox("Filial", ["SC", "PR", "SP", "MG", "GO", "RS"])
+            data_frete = c3.date_input("Data do Frete", value=date.today())
+            ctrc = c4.text_input("CTRC / CT-e").strip()
 
-        c5, c6, c7 = st.columns(3)
-        cliente = c5.text_input("Empresa / Cliente").strip().upper()
-        coleta = c6.text_input("Cidade de Coleta").strip().upper()
-        entrega = c7.text_input("Cidade de Entrega").strip().upper()
+            c5, c6, c7 = st.columns(3)
+            cliente = c5.text_input("Empresa / Cliente").strip().upper()
+            coleta = c6.text_input("Cidade de Coleta").strip().upper()
+            entrega = c7.text_input("Cidade de Entrega").strip().upper()
 
-        c8, c9 = st.columns([2, 1])
-        motorista = c8.text_input("Motorista").strip().upper()
-        placa = c9.text_input("Placa").strip().upper()
+            c8, c9 = st.columns([2, 1])
+            motorista = c8.text_input("Motorista").strip().upper()
+            placa = c9.text_input("Placa").strip().upper()
 
-        st.markdown("#### Valores Financeiros")
-        v1, v2, v3, v4, v5 = st.columns(5)
-        vlr_frete = v1.number_input("Vlr. Frete (R$)", min_value=0.0, step=10.0, format="%.2f")
-        icms = v2.number_input("ICMS (R$)", min_value=0.0, step=10.0, format="%.2f")
-        icms_ant = v3.number_input("ICMS Antecipado (R$)", min_value=0.0, step=10.0, format="%.2f")
-        agenciamento = v4.number_input("Agenciamento (R$)", min_value=0.0, step=10.0, format="%.2f")
-        vlr_adto = v5.number_input("Adiantamento (R$)", min_value=0.0, step=10.0, format="%.2f")
+            st.markdown("#### Valores Financeiros")
+            v1, v2, v3, v4, v5 = st.columns(5)
+            vlr_frete = v1.number_input("Vlr. Frete (R$)", min_value=0.0, step=10.0, format="%.2f")
+            icms = v2.number_input("ICMS (R$)", min_value=0.0, step=10.0, format="%.2f")
+            icms_ant = v3.number_input("ICMS Antecipado (R$)", min_value=0.0, step=10.0, format="%.2f")
+            agenciamento = v4.number_input("Agenciamento (R$)", min_value=0.0, step=10.0, format="%.2f")
+            vlr_adto = v5.number_input("Adiantamento (R$)", min_value=0.0, step=10.0, format="%.2f")
 
-        saldo_calc = round(vlr_frete - icms - agenciamento - vlr_adto, 2)
-        vlr_saldo = st.number_input(
-            "Saldo a Pagar (R$) — ajustável",
-            value=max(saldo_calc, 0.0),
-            step=10.0,
-            format="%.2f"
-        )
+            saldo_calc = round(vlr_frete - icms - agenciamento - vlr_adto, 2)
+            vlr_saldo = st.number_input(
+                "Saldo a Pagar (R$) — ajustável",
+                value=max(saldo_calc, 0.0),
+                step=10.0,
+                format="%.2f"
+            )
 
-        salvar = st.form_submit_button("💾 Salvar Frete", type="primary", use_container_width=True)
-        if salvar:
-            if not cliente or not motorista:
-                st.error("Preencha pelo menos Cliente e Motorista.")
-            else:
-                novo = {
-                    "transportadora": transportadora,
-                    "filial": filial,
-                    "data_frete": data_frete.strftime("%Y-%m-%d"),
-                    "cliente": cliente,
-                    "coleta": coleta,
-                    "entrega": entrega,
-                    "motorista": motorista,
-                    "placa": placa,
-                    "ctrc": ctrc,
-                    "vlr_frete": vlr_frete,
-                    "icms": icms,
-                    "icms_antecipado": icms_ant,
-                    "agenciamento": agenciamento,
-                    "vlr_adto": vlr_adto,
-                    "vlr_saldo": vlr_saldo,
-                    "status": "PENDENTE",
-                    "criado_por": user["nome"],
-                }
-                supabase.table("fretes").insert(novo).execute()
-                st.success(f"Frete CTRC {ctrc} lançado com sucesso!")
+            salvar = st.form_submit_button("💾 Salvar Frete", type="primary", use_container_width=True)
+            if salvar:
+                if not cliente or not motorista:
+                    st.error("Preencha pelo menos Cliente e Motorista.")
+                else:
+                    novo = {
+                        "transportadora": transportadora,
+                        "filial": filial,
+                        "data_frete": data_frete.strftime("%Y-%m-%d"),
+                        "cliente": cliente,
+                        "coleta": coleta,
+                        "entrega": entrega,
+                        "motorista": motorista,
+                        "placa": placa,
+                        "ctrc": ctrc,
+                        "vlr_frete": vlr_frete,
+                        "icms": icms,
+                        "icms_antecipado": icms_ant,
+                        "agenciamento": agenciamento,
+                        "vlr_adto": vlr_adto,
+                        "vlr_saldo": vlr_saldo,
+                        "status": "PENDENTE",
+                        "criado_por": user["nome"],
+                    }
+                    supabase.table("fretes").insert(novo).execute()
+                    st.success(f"Frete CTRC {ctrc} lançado com sucesso!")
+
+    with aba_corrigir:
+        st.caption("Apenas fretes ainda PENDENTES (sem baixas) podem ser corrigidos ou excluídos aqui.")
+        df = carregar_fretes()
+        pendentes = df[df["status"] == "PENDENTE"] if not df.empty else pd.DataFrame()
+        busca_op = st.text_input("Buscar CTRC, Motorista ou Cliente", key="busca_op")
+        if busca_op and not pendentes.empty:
+            t = busca_op.strip().upper()
+            pendentes = pendentes[
+                pendentes["motorista"].str.upper().str.contains(t, na=False)
+                | pendentes["ctrc"].astype(str).str.upper().str.contains(t, na=False)
+                | pendentes["cliente"].str.upper().str.contains(t, na=False)
+            ]
+        if pendentes.empty:
+            st.info("Nenhum frete pendente encontrado.")
+        else:
+            for _, r in pendentes.head(20).iterrows():
+                with st.container(border=True):
+                    st.markdown(f"**CTRC {r['ctrc'] or '-'} | {r['transportadora']} - {r['filial']} | {r['cliente']}**")
+                    st.caption(f"📅 {fmt_data_br(r['data_frete'])} • 🚛 {r['motorista']} ({r['placa'] or '-'}) • Frete: {fmt_moeda(r['vlr_frete'])}")
+                    render_editar_excluir(r, prefixo="op")
 
 # ==========================================
 # 3. BAIXAS E RECEBIMENTOS (VISUAL EM CARDS)
@@ -354,7 +452,6 @@ elif pagina == "💰 Baixas e Recebimentos":
         st.info("Nenhum frete cadastrado.")
         st.stop()
 
-    # Barra de controle superior
     f1, f2, f3, f4 = st.columns([1.2, 1.2, 1.6, 1.2])
     filtro_visao = f1.selectbox(
         "Mostrar:",
@@ -388,7 +485,7 @@ elif pagina == "💰 Baixas e Recebimentos":
     elif filtro_visao == "Só A Receber":
         df_b = df_b[df_b["data_recebimento"].isna()]
 
-    st.caption(f"Exibindo **{min(len(df_b), 30)}** de **{len(df_b)}** fretes encontrados (use a busca ou filtros para localizar rapidamente).")
+    st.caption(f"Exibindo **{min(len(df_b), 30)}** de **{len(df_b)}** fretes encontrados.")
 
     for _, r in df_b.head(30).iterrows():
         fid = int(r["id"])
@@ -423,7 +520,6 @@ elif pagina == "💰 Baixas e Recebimentos":
 
             col_adto, col_saldo, col_receb = st.columns(3)
 
-            # --- BLOCO 1: ADIANTAMENTO ---
             with col_adto:
                 st.markdown(f"**💸 Adiantamento:** {fmt_moeda(r['vlr_adto'])}")
                 if r["vlr_adto"] == 0:
@@ -442,7 +538,6 @@ elif pagina == "💰 Baixas e Recebimentos":
                         atualizar_frete(fid, {"data_pgto_adto": dt_str, "pago_adto_por": user["nome"], "status": novo_st})
                         st.rerun()
 
-            # --- BLOCO 2: SALDO MOTORISTA ---
             with col_saldo:
                 st.markdown(f"**🏦 Saldo Motorista:** {fmt_moeda(r['vlr_saldo'])}")
                 if pd.notna(r["data_pgto_saldo"]) and r["data_pgto_saldo"]:
@@ -459,7 +554,6 @@ elif pagina == "💰 Baixas e Recebimentos":
                         atualizar_frete(fid, {"data_pgto_saldo": dt_str, "pago_saldo_por": user["nome"], "status": novo_st})
                         st.rerun()
 
-            # --- BLOCO 3: VALOR A RECEBER (CLIENTE) ---
             with col_receb:
                 st.markdown(f"**💵 A Receber (Cliente):** {fmt_moeda(r['vlr_frete'])}")
                 if pd.notna(r["data_recebimento"]) and r["data_recebimento"]:
@@ -473,6 +567,9 @@ elif pagina == "💰 Baixas e Recebimentos":
                         dt_str = data_padrao.strftime("%Y-%m-%d")
                         atualizar_frete(fid, {"data_recebimento": dt_str, "recebido_por": user["nome"]})
                         st.rerun()
+
+            if perfil == "admin":
+                render_editar_excluir(r, prefixo="fin")
 
 # ==========================================
 # 4. CONFERÊNCIA (CONFERÊNCIA / ADMIN)
